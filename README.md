@@ -20,6 +20,7 @@ curl --fail http://127.0.0.1:18284/api/workflow
 | analyst | 导入观测、提交计算、浏览并下载已发布产物 |
 | reviewer | 审核门槛、记录最终结论、读取审计、下载已发布产物 |
 | reader | 查看观测、运行摘要和已发布产物 |
+| finance | 登记供方与地垫卷、按抽样更正重算、开具付款凭据、回读差额去向 |
 
 ## 按班次交接
 
@@ -47,6 +48,19 @@ curl --fail http://127.0.0.1:18284/api/auth/login \
 参数 `mode=all|routine|review` 用于筛选，`limit` 和 `offset` 用于分页。
 按 `texture_grade` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。
 响应包含原始观测批次 SHA-256，便于下游追踪。
+
+## 地垫卷结料款
+
+分级经 reviewer 批准后，finance 角色按整卷结料款。沿用已发布的三档隶属度，按裁片入样概率的倒数加权（Horvitz–Thompson 口径），把抽样隶属度折成整卷各档占比，再用各档单价乘卷长得到应付额。金额一律按分（两位小数、四舍五入）记账。
+
+1. `POST /api/roll-settlements/suppliers` 登记供方。供方带一个有符号的结转余额 `credit_balance`：正数是多付留存、下笔扣减；负数是少付待补、下笔加收到现金里。
+2. `POST /api/roll-settlements/rolls` 凭已批准的 `grading_run_id`、卷号、卷长、三档单价和抽样记录（`coupon_id` + `inclusion_probability`）建卷并首次定价。
+3. 晚到的抽样记录或概率更正走 `PUT /api/roll-settlements/rolls/{roll_no}/samples`，按新概率重算整卷占比和现应付，并在台账追加一条 `correction`。
+4. 更正与付款并发时，先锁供方行再锁卷行，按入账先后串行处理。未付卷直接按新额重定价、不动余额；已付卷保留首张凭据的原金额，差额全部转入供方余额。
+5. `POST /api/roll-settlements/rolls/{roll_no}/payments` 开具付款凭据，**必须**带 `Idempotency-Key`。同键重试返回原凭据，不重复扣补。多付在下一笔卷款里扣、扣不完继续结转；少付随下笔现金补收并结清。
+6. `GET /api/roll-settlements/rolls/{roll_no}` 凭卷号回读原凭据金额（`original_amount`）、现应付（`current_amount`）、差额（`difference.delta`）及其去向（`difference.destination`），并附完整台账 `ledger_trail` 与凭据列表。
+
+付款凭据的 `cash_amount` 是实际现金，`credit_applied` 是本笔动用的结转额度；台账事件按卷内单调 `seq` 记录入账顺序，更正事件的 `routed_to` 标明差额是进了 `open_roll` 还是 `supplier_balance`。
 
 ## 观测与算法
 
